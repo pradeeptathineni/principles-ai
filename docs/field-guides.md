@@ -66,3 +66,79 @@ refuses if the corpus or bound inputs changed. Output files must be new paths ou
 stdout is also supported. This export grants no approval, activation, installation, or universal
 truth claim. A current owner revision string is caller-declared; it is not authenticated as Git
 state, and external source content is not fetched or refreshed.
+
+## Explain a saved guide
+
+`read` answers only whether a saved guide is still current. `explain` is a diagnostic-only companion
+for a guide that `read` refuses. It never replaces the guide, rewrites its bytes, repairs it, or
+carries any approval forward.
+
+```sh
+field-guide explain --root /path/to/principles --owner-revision <owner-revision> \
+  --input /tmp/task-guide.json --output /tmp/task-guide-explanation.json
+```
+
+`--input` accepts a file or `-` for stdin and rejects input above 4,000,000 bytes before parsing.
+Piped stdin is read as chunks arrive, including input larger than a pipe buffer.
+`--output` follows the same rules as `create`: a new path outside the corpus, or stdout. Exit `0`
+means an explanation was produced, not that the guide is current; read `status`. Exit `2` means the
+input was malformed, oversized, internally inconsistent, or the command could not run.
+
+Before any diagnosis the saved record must be a `principles.field-guide/1` guide whose
+`guideSha256` matches its body, whose request is in normalized form and matches its corpus
+revision, and whose standard Context selection matches that request. The explanation has its own
+schema, `principles.field-guide-explanation/1`; it is not a guide, and its `authority` states
+`approved`, `activated`, and `approvalCarriedForward` as `false`.
+
+`status` is one of:
+
+- `current`: nothing differs and the unchanged strict `read` succeeds. Strict `read` remains the
+  gate for using the guide.
+- `changed`: the current corpus validates and `reasons` names what differs.
+- `invalid-corpus`: the current corpus does not validate. Only the validation error count and the
+  first six error findings are reported; no selected-record, content, or input facts are produced.
+- `owner-state-unavailable`: current owner state could not be read consistently. Nothing about the
+  corpus is reported.
+
+`ownerRevision` and `corpusRevision` always show the saved value and, when readable, the current
+one. `reasons` is a subset of the following, in this order:
+
+- `owner-revision`: the configured owner revision string differs. The Context input digest
+  includes it, and `contextInputDigest.attribution` says `owner-revision-only` when nothing else
+  differs.
+- `selected-record`: a selected principle is `absent` or `present-inactive` in the valid current
+  corpus. Entries that remain active are still compared by ID, but whole-selection facts (bound
+  input paths, coverage, comparison) are `unavailable`; no replacement selection is built.
+- `selected-visible-content`: authored title, statement, Why, Practices, Applicability, or
+  reference entries differ, named by field and index.
+- `selected-bound-inputs`: lifecycle, review metadata, file or source identity, or recorded input
+  hashes differ, named per entry and per bound path with its kind (`principle-file`,
+  `source-record`, or `evidence-or-evaluator-record`). Visible content can be equal while bound
+  bytes differ.
+- `context-contract`: the Context schema version, usage, profile, omitted sections, or filters
+  differ.
+- `derived-coverage` and `derived-comparison`: the saved domain inventory or structural comparison
+  signals differ from a fresh derivation, for example when a sibling file in the selected domain
+  changed. This is never reported as unrelated.
+- `guide-residual`, `context-other-fields`, and `unexplained-guide-difference`: some other saved
+  guide or Context field differs from what this owner would write, which this slice does not
+  attribute further.
+- `unrelated-corpus`: the corpus revision differs, and selected Context inputs and content and the
+  saved coverage and comparison are all equal. It is reported only in that case, and alongside
+  `owner-revision` only.
+
+The comparison reads the current corpus through the same standard Context projection used by
+`create`; it compares the saved and rebuilt Context projections only. Entries are matched by ID and
+bound inputs by path. Atlas claim hashes are never used: the Context `claim_sha256` covers
+normalized text before citation namespaces are appended and differs from Atlas `claimSha256`.
+
+The standard Context does not retain full historical source records, source URLs, aliases, Goals,
+or Tags. The explanation labels them `notRetained` and does not reconstruct them from current
+records. A saved self-digest establishes internal consistency, not authenticated historical
+provenance. The caller-asserted task, rationale, and conflict review are echoed with counts of
+declared conflicts, exception notes, and coverage unknowns, marked as historical caller assertions;
+their full text remains in the saved guide. Lists of changed locators, domains, and paths are bounded.
+
+Currentness here is a point-in-time local input binding. It is not source truth, entailment,
+external source currency, or human benefit, and the owner revision remains an unauthenticated
+caller declaration. A deeper semantic diff of changed content is outside this slice.
