@@ -19,7 +19,7 @@ npm test
 npm run validate
 ```
 
-Use `node bin/principles.js --help` for taxonomy generation, normalized parsing, optional explicit-selection context export, trusted-merge-base validation, JSON diagnostics, and isolated operational link checks. `node bin/principle-atlas.js --help` exposes the derived domain atlas and private contextual-review lifecycle. External network checks never run as part of ordinary validation.
+Use `node bin/principles.js --help` for taxonomy generation, normalized parsing, optional explicit-selection context export, trusted-merge-base validation, JSON diagnostics, and isolated operational link checks. `node bin/principle-atlas.js --help` exposes the [derived domain atlas, private contextual-review lifecycle and read-only exact-source decision impact](docs/principle-atlas.md). External network checks never run as part of ordinary validation.
 
 Use `node bin/field-guide.js --help` to export a read-only task-specific guide from explicit active principle IDs. Its caller-declared precedence and exception notes remain qualified; semantic conflict completeness and coverage remain unknown. See [Task-specific field guides](docs/field-guides.md).
 

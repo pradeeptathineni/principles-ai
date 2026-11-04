@@ -63,35 +63,45 @@ function sourceView(record) {
   }
 }
 
-export function createPrincipleAtlasService({ root, store = null, sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'), ownerRevision, clock = () => new Date().toISOString() }) {
+export function createPrincipleAtlasService({ root, store = null, sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'), ownerRevision, clock = () => new Date().toISOString(), readOnly = false }) {
   const repository = realpathSync(root)
   const ownerSource = realpathSync(sourceRoot)
   if (!/^[a-f0-9]{40,64}$/.test(ownerRevision ?? '')) throw new Error('Configure the exact immutable Principles owner revision.')
+  if (typeof readOnly !== 'boolean') throw new Error('readOnly must be a boolean.')
   let decisionsDirectory = null
   let requestsDirectory = null
   if (store) {
     const directory = resolve(requiredText(store, 'Explicit private decision store', 4096))
     const overlaps = (left, right) => left === right || left.startsWith(`${right}${sep}`) || right.startsWith(`${left}${sep}`)
     if (!isAbsolute(directory) || overlaps(directory, repository) || overlaps(directory, ownerSource)) throw new Error('Decision store must be a real private directory separate from the Principles corpus and owner source.')
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 })
     if (lstatSync(directory).isSymbolicLink() || !lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) throw new Error('Decision store must be a real exact directory.')
+    if (readOnly && (lstatSync(directory).mode & 0o077)) throw new Error('Read-only inspection requires owner-private store directories.')
     decisionsDirectory = join(directory, 'decisions')
     requestsDirectory = join(directory, 'requests')
     for (const path of [decisionsDirectory, requestsDirectory]) {
-      mkdirSync(path, { recursive: true, mode: 0o700 })
-      if (lstatSync(path).isSymbolicLink() || !lstatSync(path).isDirectory() || realpathSync(path) !== path) throw new Error('Decision records and request journal must be exact private directories.')
+      if (!readOnly) mkdirSync(path, { recursive: true, mode: 0o700 })
+      let stat
+      try { stat = lstatSync(path) } catch (error) {
+        if (readOnly && path === requestsDirectory && error.code === 'ENOENT') continue
+        throw error
+      }
+      if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(path) !== path) throw new Error('Decision records and request journal must be exact private directories.')
+      if (readOnly && (stat.mode & 0o077)) throw new Error('Read-only inspection requires owner-private store directories.')
     }
   }
   const requireStore = () => { if (!decisionsDirectory) throw new Error('Configure an explicit private decision store for decision operations.') }
+  const requireWritable = () => { if (readOnly) throw new Error('This Principles atlas service is read-only; mutation and recovery are disabled.') }
   const decisionPath = (id) => join(decisionsDirectory, `${id}.json`)
   const requestPath = (id) => join(requestsDirectory, `${id}.json`)
   function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd) } finally { closeSync(fd) } }
   function readPrivateJson(path) {
     const stat = lstatSync(path)
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_RECORD_BYTES || realpathSync(path) !== path) throw new Error('Private decision record is unsafe or oversized.')
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_RECORD_BYTES || realpathSync(path) !== path || (readOnly && (stat.mode & 0o077))) throw new Error('Private decision record is unsafe or oversized.')
     return JSON.parse(readFileSync(path, 'utf8'))
   }
   function writePrivateJson(path, value, { exclusive = false } = {}) {
+    requireWritable()
     const bytes = `${JSON.stringify(value, null, 2)}\n`
     if (Buffer.byteLength(bytes) > MAX_RECORD_BYTES) throw new Error('Private decision record exceeds its size limit.')
     if (exclusive) {
@@ -410,8 +420,7 @@ export function createPrincipleAtlasService({ root, store = null, sourceRoot = r
     return envelope({ corpusRevision: snapshot.corpusRevision, entries, structuralSignals, allocatedPrincipleIds: entryIds.filter((id) => allocated.has(id)), qualification: 'Structural comparison aids only. No automatic semantic conflict, contradiction, entailment, truth, or redundancy is inferred. Human reviewers determine applicability, exceptions, value assumptions, and consequential trade-offs.' })
   }
 
-  function captureBasis(principleIds, { includeSourceIds = [], allowMissing = false } = {}) {
-    const snapshot = current()
+  function captureBasis(principleIds, { includeSourceIds = [], allowMissing = false, snapshot = current() } = {}) {
     const principles = []
     for (const id of principleIds) {
       try {
@@ -443,6 +452,7 @@ export function createPrincipleAtlasService({ root, store = null, sourceRoot = r
   }
 
   function createOrSuccessor({ requestId, operation, input }) {
+    requireWritable()
     requireStore()
     if (!UUID.test(requestId ?? '') || !['decision.create', 'decision.successor'].includes(operation)) return { status: 'rejected', message: 'Choose a UUID and supported contextual decision operation.' }
     let normalized
@@ -519,7 +529,111 @@ export function createPrincipleAtlasService({ root, store = null, sourceRoot = r
     return readDecision({ decisionId })
   }
 
+  // Inspect exact retained source bindings without creating journals or changing judgments
+  function decisionImpact({ sourceId } = {}) {
+    requireStore()
+    if (!readOnly) throw new Error('Impact inspection requires an explicit read-only service.')
+    if (typeof sourceId !== 'string' || !SOURCE_ID.test(sourceId)) throw new Error('Choose an exact SRC-...... identity.')
+    const names = readdirSync(decisionsDirectory).sort()
+    if (names.length > MAX_DECISIONS) throw new Error('Impact inspection refuses more than 1000 directory entries; no partial coverage is returned.')
+    const issues = []
+    const index = new Map()
+    const matches = []
+    let inspectedVersions = 0
+    let matchedBytes = 0
+    let snapshot = null
+    let corpus = { status: 'unavailable', corpusRevision: null }
+    try {
+      snapshot = current()
+      corpus = { status: 'validated', corpusRevision: snapshot.corpusRevision }
+    } catch (error) {
+      corpus = { status: error.message.startsWith('Principles repository does not currently validate:') ? 'invalid' : 'unavailable', corpusRevision: null, message: error.message.slice(0, 1000) }
+    }
+    const currentSource = snapshot?.sourceById.get(sourceId)
+    const source = snapshot ? currentSource
+      ? { status: 'present', record: sourceView(currentSource) }
+      : { status: 'missing' } : { status: corpus.status }
+    for (const name of names) {
+      if (!name.endsWith('.json') || !UUID.test(name.slice(0, -5))) {
+        issues.push({ entry: name, status: 'unrecognized', message: 'Entry was not read as a canonical decision record.' })
+        continue
+      }
+      const id = name.slice(0, -5)
+      let record
+      try { record = readDecisionRecord(id) } catch (error) {
+        issues.push({ decisionId: id, status: 'unreadable', message: error.message.slice(0, 500) })
+        continue
+      }
+      inspectedVersions += record.versions.length
+      if (inspectedVersions > MAX_DECISIONS) throw new Error('Impact inspection refuses more than 1000 retained versions; no partial coverage is returned.')
+      for (const version of record.versions) {
+        const payload = version.payload
+        const basis = payload?.basis
+        const key = `${id}:${version.version}`
+        index.set(key, { decisionId: id, version: version.version, sha256: version.sha256, predecessor: payload?.predecessor ? {
+          decisionId: typeof payload.predecessor.decisionId === 'string' && UUID.test(payload.predecessor.decisionId) ? payload.predecessor.decisionId : null,
+          version: Number.isSafeInteger(payload.predecessor.version) ? payload.predecessor.version : null,
+          sha256: typeof payload.predecessor.sha256 === 'string' && SHA256.test(payload.predecessor.sha256) ? payload.predecessor.sha256 : null,
+        } : null })
+        if (!basis || typeof basis.corpusRevision !== 'string' || !SHA256.test(basis.corpusRevision) || !Array.isArray(payload.principleIds) || !payload.principleIds.length || payload.principleIds.length > 8 || payload.principleIds.some((value) => typeof value !== 'string' || !PRINCIPLE_ID.test(value)) || !Array.isArray(basis.principles) || !Array.isArray(basis.sources) || basis.sources.some((value) => typeof value?.sourceId !== 'string' || !SOURCE_ID.test(value.sourceId) || typeof value.fileSha256 !== 'string' || !SHA256.test(value.fileSha256) || typeof value.path !== 'string' || typeof value.status !== 'string') || basis.principles.length !== payload.principleIds.length || basis.principles.some((value, number) => value?.principleId !== payload.principleIds[number] || typeof value.fileSha256 !== 'string' || !SHA256.test(value.fileSha256) || typeof value.entryContentSha256 !== 'string' || !SHA256.test(value.entryContentSha256))) {
+          issues.push({ decisionId: id, version: version.version, status: 'invalid-basis', message: 'Retained basis cannot be completely inspected.' })
+          continue
+        }
+        const retained = basis.sources.find((value) => value.sourceId === sourceId)
+        if (!retained) continue
+        let change = { nativeBasisStatus: corpus.status, categories: [corpus.status] }
+        if (snapshot) {
+          const latest = captureBasis(payload.principleIds, { includeSourceIds: basis.sources.map((value) => value.sourceId), allowMissing: true, snapshot })
+          const compared = compareBasis(basis, latest)
+          const categories = []
+          if (!currentSource) categories.push('source-missing')
+          else if (canonicalize(retained) !== canonicalize(sourceView(currentSource))) categories.push('source-record')
+          if (compared.changedPrinciples.length) categories.push('selected-principle-basis')
+          if (compared.changedSources.some((id) => id !== sourceId)) categories.push('other-source-record')
+          if (basis.ownerRevision !== ownerRevision) categories.push('owner-revision')
+          if (compared.changedCanonicalState && !categories.length) categories.push('global-only')
+          change = { nativeBasisStatus: compared.status, categories: categories.length ? categories : ['unchanged'], changedPrinciples: compared.changedPrinciples, missingPrinciples: compared.missingPrinciples, changedSources: compared.changedSources, missingSources: compared.missingSources }
+        }
+        const match = { decisionId: id, version: version.version, sha256: version.sha256, retainedSource: { sourceId, path: retained.path, fileSha256: retained.fileSha256, status: retained.status }, change }
+        matchedBytes += Buffer.byteLength(JSON.stringify(match))
+        if (matchedBytes > MAX_RECORD_BYTES) throw new Error('Impact report exceeds its 1 MB output bound; no partial coverage is returned.')
+        matches.push(match)
+      }
+    }
+    // Resolve only exact predecessor version/hash edges observed in the bounded store read
+    const edges = [...index.values()].filter((value) => value.predecessor).map((child) => {
+      const ref = { decisionId: child.predecessor.decisionId ?? null, version: child.predecessor.version ?? null, sha256: child.predecessor.sha256 ?? null }
+      const parent = index.get(`${ref.decisionId}:${ref.version}`)
+      const valid = UUID.test(ref.decisionId ?? '') && Number.isSafeInteger(ref.version) && ref.version > 0 && SHA256.test(ref.sha256 ?? '')
+      const status = !valid ? 'malformed' : !parent ? names.includes(`${ref.decisionId}.json`) ? 'unreadable-parent' : 'missing-parent' : parent.sha256 !== ref.sha256 ? 'digest-mismatch' : 'verified'
+      return { child: { decisionId: child.decisionId, version: child.version, sha256: child.sha256 }, predecessor: ref, status }
+    })
+    for (const match of matches) {
+      const parent = edges.find((edge) => edge.child.decisionId === match.decisionId && edge.child.version === match.version)
+      const children = edges.filter((edge) => edge.predecessor.decisionId === match.decisionId && edge.predecessor.version === match.version)
+      const count = children.filter((edge) => edge.status === 'verified').length
+      match.lineage = { predecessor: parent ?? null, successors: children, observedPosition: count > 1 ? 'branch' : count === 1 ? 'parent' : 'tip' }
+    }
+    if (snapshot) {
+      try {
+        if (current().corpusRevision !== snapshot.corpusRevision) corpus = { ...corpus, status: 'changed-during-inspection' }
+      } catch (error) { corpus = { ...corpus, status: error.message.startsWith('Principles repository does not currently validate:') ? 'invalid-at-close' : 'unavailable-at-close', message: error.message.slice(0, 1000) } }
+      if (corpus.status !== 'validated') {
+        source.status = 'unconfirmed-at-close'
+        for (const match of matches) match.change = { nativeBasisStatus: 'unknown', categories: [corpus.status] }
+      }
+    }
+    const storeChanged = canonicalize(names) !== canonicalize(readdirSync(decisionsDirectory).sort())
+    const lineageComplete = !issues.length && !storeChanged && edges.every((edge) => edge.status === 'verified')
+    const report = envelope({ inspection: 'exact-source-decision-impact', sourceId, corpus, source, matches, issues,
+      coverage: { complete: !issues.length && !storeChanged && lineageComplete && corpus.status === 'validated', storeComplete: !issues.length && !storeChanged, lineageComplete, directoryEntries: names.length, inspectedVersions, storeChanged, truncated: false },
+      qualification: 'Exact retained Source IDs only. Source-record metadata and byte/basis differences are not external-content or semantic truth checks. Decisions and observed lineage branches/tips are caller-authored retained records, not adoption, approval or correct judgments. Coverage is one bounded store enumeration and a validated corpus snapshot with a closing revision check, not an atomic filesystem snapshot. Use decision read/revisit for full records and latest-version currentness.' })
+    if (Buffer.byteLength(JSON.stringify(report)) > MAX_RECORD_BYTES) throw new Error('Impact report exceeds its 1 MB output bound; no partial coverage is returned.')
+    return report
+  }
+
   function recoverMutation({ requestId } = {}) {
+    requireWritable()
     requireStore()
     if (!UUID.test(requestId ?? '')) return { status: 'rejected', requestId, message: 'Choose an exact request UUID.' }
     let existing
@@ -543,5 +657,5 @@ export function createPrincipleAtlasService({ root, store = null, sourceRoot = r
     }
   }
 
-  return { search, show, source, compare, domainCoverage, createDecision: (input) => createOrSuccessor({ ...input, operation: 'decision.create' }), createSuccessor: (input) => createOrSuccessor({ ...input, operation: 'decision.successor' }), listDecisions, readDecision, revisit, recoverMutation }
+  return { search, show, source, compare, domainCoverage, createDecision: (input) => createOrSuccessor({ ...input, operation: 'decision.create' }), createSuccessor: (input) => createOrSuccessor({ ...input, operation: 'decision.successor' }), listDecisions, readDecision, revisit, decisionImpact, recoverMutation }
 }

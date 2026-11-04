@@ -10,6 +10,7 @@ const optionSets = {
   coverage: ['--root', '--owner-revision', '--source-root', '--domain', '--expected-corpus-revision'],
   'decision.create': ['--root', '--owner-revision', '--source-root', '--store', '--request-id', '--input'],
   'decision.successor': ['--root', '--owner-revision', '--source-root', '--store', '--request-id', '--input'],
+  'decision.impact': ['--root', '--owner-revision', '--source-root', '--store', '--source-id'],
   'decision.list': ['--root', '--owner-revision', '--source-root', '--store'],
   'decision.read': ['--root', '--owner-revision', '--source-root', '--store', '--id'],
   'decision.revisit': ['--root', '--owner-revision', '--source-root', '--store', '--id'],
@@ -46,6 +47,7 @@ Commands:
   coverage [--domain ID] [--expected-corpus-revision SHA256]
   decision create --store STORE --request-id UUID --input FILE|-
   decision successor --store STORE --request-id UUID --input FILE|-
+  decision impact --store EXISTING_PRIVATE_STORE --source-id SRC-......
   decision list --store STORE
   decision read --store STORE --id UUID
   decision revisit --store STORE --id UUID
@@ -68,7 +70,7 @@ export async function main(args) {
     const allowed = optionSets[command]
     if (!allowed) throw new Error(`Unknown atlas command ${args.slice(0, optionStart).join(' ')}`)
     const options = parseOptions(args.slice(optionStart), allowed)
-    const service = createPrincipleAtlasService({ root: options['--root'], ownerRevision: options['--owner-revision'], sourceRoot: options['--source-root'], store: options['--store'] })
+    const service = createPrincipleAtlasService({ root: options['--root'], ownerRevision: options['--owner-revision'], sourceRoot: options['--source-root'], store: options['--store'], readOnly: command === 'decision.impact' })
     let result
     if (command === 'search') result = service.search({ query: options['--query'], domain: options['--domain'] ?? null, scope: options['--scope'] ?? null, limit: options['--limit'] ? Number(options['--limit']) : undefined })
     else if (command === 'show') result = service.show({ entryId: options['--entry-id'] })
@@ -82,7 +84,8 @@ export async function main(args) {
         process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
         return result.status === 'unknown' ? 3 : 1
       }
-    } else if (command === 'decision.list') result = service.listDecisions()
+    } else if (command === 'decision.impact') result = service.decisionImpact({ sourceId: options['--source-id'] })
+    else if (command === 'decision.list') result = service.listDecisions()
     else if (command === 'decision.read') result = service.readDecision({ decisionId: options['--id'] })
     else if (command === 'decision.revisit') result = service.revisit({ decisionId: options['--id'] })
     else result = service.recoverMutation({ requestId: options['--request-id'] })
