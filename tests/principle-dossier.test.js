@@ -67,6 +67,66 @@ function copySyntheticRepository(directory) {
   symlinkSync(join(root, 'node_modules'), join(directory, 'node_modules'), 'dir')
 }
 
+// New native question identities preserve predecessors and remain request-fenced
+test('successor preparation accepts a new immutable Research question and inspection never creates a journal', async (t) => {
+  const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'principle-new-question-')))
+  t.after(() => rmSync(temporary, { recursive: true, force: true }))
+  const store = join(temporary, 'dossiers')
+  const before = researchAnswer()
+  const after = { ...structuredClone(before), questionId: 'study-question:22222222-2222-4222-8222-333333333333', questionSha256: hash('new-immutable-question'), revision: 2 }
+  const answers = new Map([before, after].map((answer) => [answer.questionId, answer]))
+  const readers = {
+    researchOwnerRevision: 'a'.repeat(40),
+    researchOwnerReader: ({ questionId }) => structuredClone(answers.get(questionId)),
+    researchOwnerOriginsReader: ({ questionId }) => ({ studyId: before.studyId, questionId, questionSha256: answers.get(questionId).questionSha256, origins: answers.get(questionId).citations.map((citation) => ({ ...citation, expectedSourceDigest: citation.sourceDigest, currentSourceDigest: citation.sourceDigest, status: 'current' })) }),
+  }
+  const service = createPrincipleDossierService({ root, store, ...readers })
+  const original = await service.propose({ research: before, proposal: proposal() })
+  const predecessor = { id: original.id, version: original.version, versionSha256: original.versionSha256 }
+  await assert.rejects(service.prepareResearchSuccessor(predecessor), /unchanged/)
+  const successorResearch = { studyId: after.studyId, questionId: after.questionId }
+  const prepared = await service.prepareResearchSuccessor({ ...predecessor, successorResearch })
+  assert.deepEqual(prepared.basisChange.successorResearch, successorResearch)
+  const requestId = '66666666-6666-4666-8666-666666666666'
+  const receipt = await service.proposePreparedResearchSuccessor({ preparation: prepared, proposal: proposal(), requestId })
+  assert.equal(receipt.status, 'confirmed')
+  assert.deepEqual(receipt.result.supersedes, predecessor)
+  assert.equal(service.read(original.id).versionSha256, original.versionSha256)
+  assert.equal(service.recoverMutation({ requestId }).status, 'confirmed')
+  const changedPayload = await service.proposePreparedResearchSuccessor({ preparation: prepared, proposal: { ...proposal(), title: 'Changed payload' }, requestId })
+  assert.equal(changedPayload.status, 'rejected')
+  // A declared agent reviewer must remain an agent through request dispatch
+  const agentReview = await service.mutate({ requestId: '77777777-7777-4777-8777-777777777777', operation: 'review', input: { ...predecessor, disposition: 'revise', reviewer: 'Synthetic agent', reviewerKind: 'agent', supportOutcome: 'partial', counterevidenceReviewed: true, limitsReviewed: true, valueAssumptionsReviewed: true } })
+  assert.equal(agentReview.result.events.at(-1).reviewer_kind, 'agent')
+  rmSync(join(store, 'requests'), { recursive: true })
+  const reader = createPrincipleDossierService({ root, store, ...readers, readOnly: true })
+  assert.equal((await reader.evidenceStatus({ id: original.id })).researchCurrentness.status, 'unchanged')
+  assert.equal(existsSync(join(store, 'requests')), false)
+  assert.throws(() => reader.recoverMutation({ requestId }), /read-only/)
+  await assert.rejects(reader.mutate({ requestId, operation: 'propose', input: {} }), /read-only/)
+  const absent = join(temporary, 'absent')
+  assert.throws(() => createPrincipleDossierService({ root, store: absent, readOnly: true }), /ENOENT/)
+  assert.equal(existsSync(absent), false)
+})
+
+// An agent's draft adoption cannot manufacture human review or activation authority
+test('agent review remains qualified through canonical draft adoption', async (t) => {
+  const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'principle-agent-review-')))
+  t.after(() => rmSync(temporary, { recursive: true, force: true }))
+  const syntheticRoot = join(temporary, 'repo')
+  copySyntheticRepository(syntheticRoot)
+  const service = createPrincipleDossierService({ root: syntheticRoot, store: join(temporary, 'dossiers'), adoptionTargets: [{ id: 'teaching-classroom', path: 'domains/teaching/classroom.md' }] })
+  const created = await service.propose({ research: researchAnswer(), proposal: proposal() })
+  const identity = { id: created.id, version: created.version, versionSha256: created.versionSha256 }
+  const reviewed = await service.mutate({ requestId: '77777777-7777-4777-8777-777777777777', operation: 'review', input: { ...identity, disposition: 'accept', reviewer: 'Synthetic agent', reviewerKind: 'agent', supportOutcome: 'strong', counterevidenceReviewed: true, limitsReviewed: true, valueAssumptionsReviewed: true } })
+  const adopted = service.adopt({ ...identity, targetId: 'teaching-classroom', sourceMap: [{ researchCitationId: 'citation:synthetic-1', sourceId: 'SRC-000001' }] })
+  const content = readFileSync(join(syntheticRoot, adopted.canonical.path), 'utf8')
+  assert.match(content, /Review actor: agent, declared by the caller/)
+  assert.doesNotMatch(content, /[Hh]uman-reviewed/)
+  const reviewEventSha256 = reviewed.result.events.at(-1).event_sha256
+  assert.throws(() => service.activate({ ...identity, reviewEventSha256, reviewedAt: '2026-11-04' }), /human acceptance/)
+})
+
 test('proposal review adopts and activates only through canonical corpus owners; retirement is exact, transactional and scope-bounded', async (t) => {
   const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'principle-lifecycle-')))
   t.after(() => rmSync(temporary, { recursive: true, force: true }))

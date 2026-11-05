@@ -1,12 +1,15 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createPrincipleDossierService } from './principle-dossier.js'
+import { loadRetainedResearchReader } from './retained-research.js'
 
-const commands = new Set(['list', 'show', 'propose', 'revise', 'review', 'adopt', 'activate', 'retire', 'recover'])
-const commonOptions = new Set(['--root', '--store', '--targets'])
+const commands = new Set(['list', 'show', 'evidence-status', 'prepare-successor', 'propose-successor', 'propose', 'revise', 'review', 'adopt', 'activate', 'retire', 'recover'])
+const commonOptions = new Set(['--root', '--store', '--targets', '--research-config'])
 
 function validateOptions(args, command) {
-  const commandOptions = command === 'show' ? ['--id', '--version']
+  const commandOptions = command === 'evidence-status' ? ['--id', '--version', '--format']
+    : command === 'show' ? ['--id', '--version']
+    : command === 'prepare-successor' ? ['--input']
     : command === 'recover' ? ['--request-id']
       : ['--request-id', '--input']
   const allowed = new Set([...commonOptions, ...(command === 'list' ? [] : commandOptions)])
@@ -36,7 +39,61 @@ function jsonInput(path) {
 }
 
 function usage() {
-  return `principle-dossier COMMAND --root ROOT --store STORE --targets TARGETS.json [options]\n\nCommands:\n  list                               List retained proposal dossiers\n  show --id UUID [--version N]       Read one retained proposal version\n  propose --request-id UUID --input FILE|-\n  revise --request-id UUID --input FILE|-\n  review --request-id UUID --input FILE|-\n  adopt --request-id UUID --input FILE|-\n  activate --request-id UUID --input FILE|-\n  retire --request-id UUID --input FILE|-\n  recover --request-id UUID          Recover or durably fence this exact request\n\nMutation inputs are JSON objects matching the native Principles dossier service.\nTargets JSON is an array of {"id":"target-id","path":"domains/domain/scope.md"}.\nThe store must be a private directory outside ROOT. Human review fields and exact version/event digests are required by the service.\n`
+  return `Review a saved proposal and check whether its research evidence changed.
+A dossier is the saved proposal, its evidence and its decision history.
+
+principle-dossier COMMAND --root ROOT --store STORE --targets TARGETS.json [options]
+
+Read and check:
+  list                               List saved proposals
+  show --id UUID [--version N]        Reopen an exact saved version
+  evidence-status --id UUID [--version N] [--format text|json]
+                                     Explain evidence changes and the next action
+  prepare-successor --input FILE|-   Prepare a replacement for review, without saving it
+
+Save an explicit action (each needs --request-id UUID --input FILE|-):
+  propose | revise                   Save a proposal or a new version
+  propose-successor                  Save a prepared replacement, keeping the earlier version
+  review                             Record accept, revise or reject and the declared reviewer
+  adopt                              Create a draft in a new approved guidance file
+  activate                           Activate exactly human-accepted guidance
+  retire                             Retire exact active guidance with explicit review
+  recover --request-id UUID          Check the original action; never replay an unknown effect
+
+Inputs and output:
+  ROOT holds shared guidance files. STORE holds private proposals and history outside ROOT.
+  TARGETS.json lists allowed draft-file destinations; [] permits proposal-only work.
+  --research-config FILE selects exact native Research code, a saved Study (a source
+  selection and its answers), and current Notebooks (saved source collections).
+  Without it, supplied evidence is caller-declared and currentness is unverified.
+  Action input is a JSON file, or stdin with --input -. Saved action output is JSON.
+  Evidence checks default to a practical text summary. --format json retains IDs and digests.
+
+Limits and failures:
+  Checking evidence never approves or activates guidance. Study practice is optional.
+  Reads require an existing store and create no files. Changed or missing evidence
+  blocks review/adoption/activation until it is reassessed. Source identity is not truth.
+  Reuse the original request ID after a lost reply. Changed input under that ID refuses.
+  Exit: 0 completed read or confirmed action; 1 rejected/fenced; 2 invalid input/config;
+  3 unknown outcome. An evidence check can complete while reporting a review blocker.
+
+See docs/retained-research.md for config and successor examples.
+`
+}
+
+// Explain the actual comparison without turning identity checks into approval
+export function renderEvidenceStatus(value) {
+  const state = value.researchCurrentness
+  const selectedStillMatches = state.sourceChecks?.length && state.sourceChecks.every((item) => item.expectedSourceDigest === item.currentSourceDigest)
+  const descriptions = {
+    unchanged: ['The saved answer and its source bindings still match.', 'Review the proposal and its limits before deciding whether to use it.'],
+    changed: [selectedStillMatches ? 'A source collection changed; the selected saved passages still match.' : 'The saved answer or its source bindings changed.', 'Review a newly retained answer before accepting or activating this guidance.'],
+    missing: ['An original source is missing from the configured evidence.', 'Restore source access or prepare fresh evidence before continuing review.'],
+    unknown: ['Current evidence could not be checked.', 'Restore the configured source readers, then check again before deciding.'],
+    caller_asserted: ['The supplied evidence has not been confirmed by its native owner.', 'Configure the retained Research reader to check its current source bindings.'],
+  }
+  const [description, next] = descriptions[state.status] ?? descriptions.unknown
+  return `Proposal: ${value.proposal.title}\nEvidence: ${description}\nNext: ${next}\n\nThe saved proposal remains readable. This check does not approve or activate it.\nUse --format json for exact versions, source checks and supporting record IDs.\n`
 }
 
 function mutationExitCode(result) {
@@ -66,7 +123,9 @@ export async function main(args) {
     if (!store || !targetsPath) throw new Error('Dossier commands require --store and --targets')
     const targets = jsonInput(targetsPath)
     if (!Array.isArray(targets)) throw new Error('--targets must contain a JSON array')
-    const service = createPrincipleDossierService({ root, store, adoptionTargets: targets })
+    const researchConfig = option(args, '--research-config')
+    const reader = researchConfig ? await loadRetainedResearchReader(researchConfig) : {}
+    const service = createPrincipleDossierService({ root, store, adoptionTargets: targets, ...reader, readOnly: ['list', 'show', 'evidence-status', 'prepare-successor'].includes(command) })
     if (command === 'list') {
       const rows = readdirSync(store, { withFileTypes: true })
         .filter((entry) => entry.isFile() && /^[a-f0-9-]{36}\.json$/.test(entry.name))
@@ -76,13 +135,23 @@ export async function main(args) {
       emit(rows)
       return 0
     }
-    if (command === 'show') {
+    if (['show', 'evidence-status'].includes(command)) {
       const id = option(args, '--id')
       if (!id) throw new Error('show requires --id UUID')
       const versionText = option(args, '--version')
       const version = versionText === null ? undefined : Number(versionText)
       if (versionText !== null && (!Number.isSafeInteger(version) || version < 1)) throw new Error('--version must be a positive integer')
-      emit(service.read(id, version))
+      const format = option(args, '--format', command === 'evidence-status' ? 'text' : 'json')
+      if (!['text', 'json'].includes(format)) throw new Error('--format must be text or json')
+      const result = command === 'show' ? service.read(id, version) : await service.evidenceStatus({ id, version })
+      if (format === 'text') process.stdout.write(renderEvidenceStatus(result))
+      else emit(result)
+      return 0
+    }
+    if (command === 'prepare-successor') {
+      const inputPath = option(args, '--input')
+      if (!inputPath) throw new Error('prepare-successor requires --input FILE|-')
+      emit(await service.prepareResearchSuccessor(jsonInput(inputPath)))
       return 0
     }
     const requestId = option(args, '--request-id')
@@ -95,7 +164,9 @@ export async function main(args) {
     const inputPath = option(args, '--input')
     if (!inputPath) throw new Error(`${command} requires --input FILE|-`)
     const input = jsonInput(inputPath)
-    const result = await service.mutate({ requestId, operation: command, input })
+    const result = command === 'propose-successor'
+      ? await service.proposePreparedResearchSuccessor({ ...input, requestId })
+      : await service.mutate({ requestId, operation: command, input })
     emit(result)
     return mutationExitCode(result)
   } catch (error) {

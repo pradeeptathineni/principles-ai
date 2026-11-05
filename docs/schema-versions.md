@@ -44,3 +44,14 @@ This replaces lossy derived version 1 output. Existing exports are disposable an
 ## Optional contextual decision experience evidence
 
 `principles.contextual-decision/1` records may contain an optional, closed `experienceEvidence` member on a reviewed successor. Records created before this extension remain byte-identical; readers continue to verify the complete retained payload digest and preserve any supported optional field. This is an additive payload contract, not a schema migration or change to the canonical Principles corpus. The Principles owner validates shape and fixed qualification values but does not authenticate or reopen the Planning and Sandbox references; a Deep consumer must reread those exact owners before preview and before successor acceptance.
+
+## Explicit successor Research question selection
+
+Derived `principles.changed-research-successor-preparation/1` packets may include
+`basisChange.successorResearch`, containing the explicitly selected Study and question IDs.
+Preparation and proposal recheck that identity, so immutable native Research questions can have
+successors without replacing their saved results. The original predecessor remains exact. Old
+preparations without this member retain their same-question reader behavior. Consumers must
+preserve the complete preparation and its digest, including this optional member. No canonical
+record, stored dossier schema, source identity, or activation policy changes. No migration or
+data loss occurs. [Retained Research](retained-research.md) defines the standalone receiving path.

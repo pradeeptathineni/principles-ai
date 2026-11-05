@@ -175,11 +175,13 @@ function validateRecord(record, expectedId) {
   return status
 }
 
-export function createPrincipleDossierService({ root, store, adoptionTargets = [], researchOwnerReader = null, researchOwnerOriginsReader = null, researchOwnerRevision = null, clock = () => new Date().toISOString(), idFactory = randomUUID }) {
+export function createPrincipleDossierService({ root, store, adoptionTargets = [], researchOwnerReader = null, researchOwnerOriginsReader = null, researchOwnerRevision = null, clock = () => new Date().toISOString(), idFactory = randomUUID, readOnly = false }) {
   const repository = realpathSync(resolve(required(root, 'Principles repository root', 4096)))
   const directory = resolve(required(store, 'Explicit local dossier store', 4096))
   if (!directory.startsWith('/') || directory === repository || directory.startsWith(`${repository}/`)) throw new Error('Dossier store must be an absolute directory outside the Principles repository')
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  if (typeof readOnly !== 'boolean') throw new Error('readOnly must be a boolean')
+  const requireWritable = () => { if (readOnly) throw new Error('This dossier service is read-only; mutations and recovery are disabled') }
+  if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 })
   if (lstatSync(directory).isSymbolicLink() || !lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) throw new Error('Dossier store must be a real exact directory')
   if (researchOwnerReader && !/^[a-f0-9]{40,64}$/.test(researchOwnerRevision ?? '')) throw new Error('A frozen Research owner revision is required when configuring an owner reader')
   if (!Array.isArray(adoptionTargets) || adoptionTargets.length > 32) throw new Error('Adoption targets must be a bounded host configuration')
@@ -193,8 +195,8 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
   }
   const recordPath = (id) => join(directory, `${id}.json`)
   const requestsDirectory = join(directory, 'requests')
-  mkdirSync(requestsDirectory, { recursive: true, mode: 0o700 })
-  if (lstatSync(requestsDirectory).isSymbolicLink() || !lstatSync(requestsDirectory).isDirectory() || realpathSync(requestsDirectory) !== requestsDirectory) throw new Error('Owner request journal must be a private exact directory')
+  if (!readOnly) mkdirSync(requestsDirectory, { recursive: true, mode: 0o700 })
+  if (existsSync(requestsDirectory) && (lstatSync(requestsDirectory).isSymbolicLink() || !lstatSync(requestsDirectory).isDirectory() || realpathSync(requestsDirectory) !== requestsDirectory)) throw new Error('Owner request journal must be a private exact directory')
   const requestPath = (id) => join(requestsDirectory, `${id}.json`)
 
   function syncDirectory(path) {
@@ -216,6 +218,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
   }
 
   function writeRequest(value, { exclusive = false } = {}) {
+    requireWritable()
     const path = requestPath(value.requestId)
     const bytes = `${JSON.stringify(value, null, 2)}\n`
     if (Buffer.byteLength(bytes) > MAX_BYTES) throw new Error('Owner request journal record exceeds its size limit')
@@ -257,6 +260,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
   }
 
   function save(record, expected = null) {
+    requireWritable()
     return withLock(() => {
       const path = recordPath(record.id)
       const current = existsSync(path) ? readRecord(record.id) : null
@@ -395,9 +399,11 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
     const mapped = canonicalCitationMap(version.research.answer, citationIds, sourceMap, state)
     const runFor = (ids = proposal.selectedEvidenceIds) => [...new Set(ids.map((id) => mapped.byCitation.get(id)).filter(Boolean))]
       .map((sourceId) => `[${mapped.labelBySource.get(sourceId)}]`).join(', ')
-    const qualification = version.research.verification.status === 'owner_verified'
+    const acceptedReview = [...record.events].reverse().find((event) => event.kind === 'reviewed' && event.version === version.version && event.disposition === 'accept')
+    const reviewQualification = ` Review actor: ${acceptedReview.reviewer_kind}, declared by the caller; identity is not authenticated.`
+    const qualification = (version.research.verification.status === 'owner_verified'
       ? `Qualification: the Research owner confirmed the exact retained answer at revision ${version.research.verification.owner_revision}; this confirms artifact identity only. The citation-to-Principles source mapping is caller supplied, and this review record does not establish that the sources entail the normative wording.`
-      : 'Qualification: the Research answer and citation-to-Principles source mapping are caller asserted. This human-reviewed proposal is not evidence of truth or proof that the cited sources entail its normative wording.'
+      : 'Qualification: the Research answer and citation-to-Principles source mapping are caller asserted. This reviewed proposal is not evidence of truth or proof that the cited sources entail its normative wording.') + reviewQualification
     const manifest = state.manifests.find((item) => item.value.id === proposal.placement.domain)?.value
     const scopeTitle = manifest.subdomains.find((item) => item.id === proposal.placement.scope)?.title
       ?? (proposal.placement.scope === 'personal-growth' ? 'Personal Growth' : 'Principles')
@@ -429,9 +435,9 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
     const definitions = mapped.orderedSources.map((sourceId, index) => `[${index + 1}]: ${state.sourceById.get(sourceId).value.canonical_url}`).join('\n')
     const entry = `### PRN-AUTO — ${markdownText(proposal.title)}\n\n${markdownText(proposal.assertion)} ${runFor()}\n\n#### Why\n\n${why}\n\n#### Practices\n\n${practices}${applicabilityText ? `\n\n#### Applicability\n\n${applicabilityText}` : ''}`
     const content = frontmatter
-      .replace(/^<Editorial .*?>$/m, `Human-reviewed proposal adopted from frozen Research artifact ${version.research.answer.studyId}, question ${version.research.answer.questionId}. Qualification is retained below; canonical activation remains a separate explicit action.`)
-      .replace(/^<Editorial subdomain boundary\..*?>$/m, `Human-reviewed proposal adopted from frozen Research artifact ${version.research.answer.studyId}, question ${version.research.answer.questionId}. Qualification is retained below; canonical activation remains a separate explicit action.`)
-      .replace(/^<Editorial growth principle.*?>$/m, `Human-reviewed proposal adopted from frozen Research artifact ${version.research.answer.studyId}, question ${version.research.answer.questionId}. Qualification is retained below; canonical activation remains a separate explicit action.`)
+      .replace(/^<Editorial .*?>$/m, `Reviewed proposal adopted from frozen Research artifact ${version.research.answer.studyId}, question ${version.research.answer.questionId}. Qualification is retained below; canonical activation remains a separate explicit action.`)
+      .replace(/^<Editorial subdomain boundary\..*?>$/m, `Reviewed proposal adopted from frozen Research artifact ${version.research.answer.studyId}, question ${version.research.answer.questionId}. Qualification is retained below; canonical activation remains a separate explicit action.`)
+      .replace(/^<Editorial growth principle.*?>$/m, `Reviewed proposal adopted from frozen Research artifact ${version.research.answer.studyId}, question ${version.research.answer.questionId}. Qualification is retained below; canonical activation remains a separate explicit action.`)
       .replace(/^### PRN-AUTO[\s\S]*?(?=^## References)/m, `${entry}\n\n`)
       .replace(/^## References[\s\S]*$/m, `## References\n\n${referenceList}\n\n${definitions}\n`)
       .replace(/\n{3,}/g, '\n\n')
@@ -478,7 +484,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
       save(record, record.events.at(-2)?.event_sha256)
       return view(record)
     },
-    async prepareResearchSuccessor({ id, version, versionSha256 }) {
+    async prepareResearchSuccessor({ id, version, versionSha256, successorResearch = undefined }) {
       if (!researchOwnerReader || !researchOwnerOriginsReader)
         throw new Error('Preparing a Research successor requires exact Research answer and source-origin readers; currentness is unknown.')
       const record = readRecord(id)
@@ -491,15 +497,21 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
       if (currentness.status === 'missing') throw new Error('Research successor cannot be prepared because a predecessor source is missing')
       if (currentness.status === 'unknown' || currentness.status === 'caller_asserted')
         throw new Error('Research successor cannot be prepared while predecessor currentness is unknown')
-      if (currentness.status === 'unchanged')
+      if (currentness.status === 'unchanged' && successorResearch === undefined)
         throw new Error('Research basis is unchanged; no changed-basis successor is needed')
-      if (currentness.status !== 'changed') throw new Error('Research successor basis change is unsupported')
+      if (!['changed', 'unchanged'].includes(currentness.status)) throw new Error('Research successor basis change is unsupported')
 
-      const identity = { studyId: selected.research.answer.studyId, questionId: selected.research.answer.questionId }
+      // Native Research questions are immutable; new evidence names a new retained question
+      if (successorResearch !== undefined) {
+        exactObject(successorResearch, ['studyId', 'questionId'], 'Successor Research identity')
+        required(successorResearch.studyId, 'Successor Study ID', 120)
+        required(successorResearch.questionId, 'Successor question ID', 180)
+      }
+      const identity = successorResearch ?? { studyId: selected.research.answer.studyId, questionId: selected.research.answer.questionId }
       const currentAnswer = await researchOwnerReader(identity)
       verifyResearchShape(currentAnswer)
       if (currentAnswer.studyId !== identity.studyId || currentAnswer.questionId !== identity.questionId)
-        throw new Error('Research successor answer does not match the predecessor study question')
+        throw new Error(successorResearch === undefined ? 'Research successor answer does not match the predecessor study question' : 'Research successor answer does not match the selected study question')
       if (digest(currentnessProjection(currentAnswer)) === digest(currentnessProjection(selected.research.answer)))
         throw new Error('Research source currentness changed, but the owner has no new exact answer binding; rerun Research before preparing a successor')
       const origins = await researchOwnerOriginsReader(identity)
@@ -553,6 +565,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
         supersedes: predecessor,
         basisChange: {
           status: 'changed',
+          ...(successorResearch ? { successorResearch: structuredClone(successorResearch) } : {}),
           compared: 'exact-study-question-answer-citation-and-source-bindings',
           previousResearchSha256: digest(currentnessProjection(selected.research.answer)),
           currentResearchSha256: digest(currentnessProjection(currentAnswer)),
@@ -580,7 +593,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
       // Recover a prior exact dispatch before rechecking live sources. This preserves
       // the owner's lost-reply fence without replaying a mutation after later drift.
       if (readRequest(requestId)) return service.mutate({ requestId, operation: 'propose', input })
-      const fresh = await service.prepareResearchSuccessor(preparation.predecessor)
+      const fresh = await service.prepareResearchSuccessor({ ...preparation.predecessor, ...(preparation.basisChange.successorResearch ? { successorResearch: preparation.basisChange.successorResearch } : {}) })
       if (fresh.preparationSha256 !== preparationSha256)
         throw new Error('Research successor basis or source origins changed after preparation; prepare and review the current basis again')
       input.research = structuredClone(fresh.research.answer)
@@ -754,6 +767,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
   }
 
   service.mutate = async ({ requestId, operation, input }) => {
+    requireWritable()
     if (!UUID.test(requestId ?? '') || !MUTATION_OPERATIONS.has(operation))
       return { status: 'rejected', message: 'Choose an exact request ID and supported owner mutation.' }
     let inputSha256
@@ -823,7 +837,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
         nativeResult = await service.propose({ ...proposalInput, requestId, dossierId: requestId })
       } else nativeResult = await service[operation]({
         ...input,
-        ...(operation === 'review' ? { reviewerKind: 'human' } : {}),
+        ...(operation === 'review' ? { reviewerKind: input.reviewerKind ?? 'human' } : {}),
         requestId,
       })
       const result = service.read(recordId, operation === 'propose' ? 1 : input.version)
@@ -834,6 +848,7 @@ export function createPrincipleDossierService({ root, store, adoptionTargets = [
   }
 
   service.recoverMutation = ({ requestId }) => {
+    requireWritable()
     if (!UUID.test(requestId ?? '')) return { status: 'rejected', message: 'Choose an exact owner request ID.' }
     let existing
     try { existing = readRequest(requestId) } catch (error) {
