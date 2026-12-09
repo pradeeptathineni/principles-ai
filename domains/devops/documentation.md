@@ -50,6 +50,6 @@ A tutorial, a runbook, a reference, and an architectural explanation answer diff
 4. [NIST SP 800-61r3, Incident Response Recommendations and Considerations for Cybersecurity Risk Management][4] — `SRC-000052`
 
 [1]: https://dora.dev/capabilities/documentation-quality/
-[2]: https://docs.aws.amazon.com/wellarchitected/latest/framework/ops_ready_to_support_use_runbooks.html
+[2]: https://docs.aws.amazon.com/wellarchitected/latest/operational-excellence-pillar/ops_ready_to_support_use_runbooks.html
 [3]: https://diataxis.fr/start-here/
 [4]: https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-61r3.pdf
