@@ -73,4 +73,4 @@ Use a full review for new services and consequential changes in architecture or 
 [1]: https://dora.dev/capabilities/working-in-small-batches/
 [2]: https://sre.google/sre-book/release-engineering/
 [3]: https://sre.google/sre-book/service-level-objectives/
-[4]: https://docs.aws.amazon.com/wellarchitected/latest/framework/ops_ready_to_support_const_orr.html
+[4]: https://docs.aws.amazon.com/wellarchitected/latest/operational-excellence-pillar/ops_ready_to_support_const_orr.html
